@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"slices"
 	"strings"
 	"sync"
 )
@@ -122,4 +123,22 @@ func (h *History) PaginatedFiltered(method string, url string, limit int, offset
 	entries := make([]TrafficEntry, end-offset)
 	copy(entries, matchingEntries[offset:end])
 	return entries
+}
+
+func (h *History) DeleteByID(id string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i, entry := range h.entries {
+		if strings.EqualFold(entry.ID, id) {
+			h.entries = slices.Delete(h.entries, i, i+1)
+			return true
+		}
+	}
+	return false
+}
+
+func (h *History) Clear() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.entries = nil
 }
