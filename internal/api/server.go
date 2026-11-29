@@ -23,6 +23,8 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/traffic", s.handleGetTraffic)
 	mux.HandleFunc("GET /api/traffic/{id}", s.handleGetTrafficByID)
+	mux.HandleFunc("DELETE /api/traffic/{id}", s.handleDeleteTraffic)
+	mux.HandleFunc("DELETE /api/traffic", s.handleClearTraffic)
 	return mux
 }
 
@@ -82,4 +84,19 @@ func (s *Server) handleGetTrafficByID(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewEncoder(w).Encode(entry); err != nil {
 		log.Printf("Failed to encode traffic entry: %v", err)
 	}
+}
+
+func (s *Server) handleDeleteTraffic(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	deleted := s.history.DeleteByID(id)
+	if !deleted {
+		http.Error(w, "Failed to Delete Traffic by ID", http.StatusNotFound)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleClearTraffic(w http.ResponseWriter, r *http.Request) {
+	s.history.Clear()
+	w.WriteHeader(http.StatusNoContent)
 }
