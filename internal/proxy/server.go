@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/jdan1217/Ell_AI/internal/config"
@@ -43,6 +44,12 @@ func handleConnection(conn net.Conn, transport *http.Transport, history *traffic
 		if err != nil {
 			if err != io.EOF {
 				log.Printf("Failed to parse HTTP request: %v", err)
+			}
+			return
+		}
+		if req.Method == http.MethodConnect {
+			if err := handleConnect(conn, reader, req); err != nil {
+				log.Printf("CONNECT tunnel failed: %v", err)
 			}
 			return
 		}
@@ -91,4 +98,36 @@ func handleConnection(conn net.Conn, transport *http.Transport, history *traffic
 		}
 		log.Printf("Client requested connection close: %t", req.Close)
 	}
+}
+
+func handleConnect(conn net.Conn, reader *bufio.Reader, req *http.Request) error {
+	dest := req.Host
+	upstream, err := net.Dial("tcp", dest)
+	if err != nil {
+		log.Printf("Failed to dial on connect: %v", err)
+		return err
+	}
+	defer upstream.Close()
+	_, err = fmt.Fprintf(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+	if err != nil {
+		return err
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		io.Copy(upstream, reader)
+		if tcpConn, ok := upstream.(*net.TCPConn); ok {
+			tcpConn.CloseWrite()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		io.Copy(conn, upstream)
+		if tcpConn, ok := conn.(*net.TCPConn); ok {
+			tcpConn.CloseWrite()
+		}
+	}()
+	wg.Wait()
+	return nil
 }
