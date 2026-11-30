@@ -116,16 +116,28 @@ func handleConnect(conn net.Conn, reader *bufio.Reader, req *http.Request) error
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		io.Copy(upstream, reader)
+		_, err := io.Copy(upstream, reader)
+		if err != nil && err != io.EOF {
+			log.Printf("Error copying client data to upstream: %v", err)
+		}
 		if tcpConn, ok := upstream.(*net.TCPConn); ok {
-			tcpConn.CloseWrite()
+			err = tcpConn.CloseWrite()
+			if err != nil {
+				log.Printf("Error with closing upstream write direction: %v", err)
+			}
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		io.Copy(conn, upstream)
+		_, err := io.Copy(conn, upstream)
+		if err != nil && err != io.EOF {
+			log.Printf("Error copying upstream data to client: %v", err)
+		}
 		if tcpConn, ok := conn.(*net.TCPConn); ok {
-			tcpConn.CloseWrite()
+			closeErr := tcpConn.CloseWrite()
+			if closeErr != nil {
+				log.Printf("Error with closing the client write direction: %v", closeErr)
+			}
 		}
 	}()
 	wg.Wait()
