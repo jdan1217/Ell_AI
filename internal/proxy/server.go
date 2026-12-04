@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jdan1217/Ell_AI/internal/cert"
 	"github.com/jdan1217/Ell_AI/internal/config"
 	"github.com/jdan1217/Ell_AI/internal/traffic"
 
@@ -14,7 +15,7 @@ import (
 	"log"
 )
 
-func StartServer(cfg *config.Config, history *traffic.History) error {
+func StartServer(cfg *config.Config, history *traffic.History, authority *cert.Authority) error {
 	proto := "tcp"
 	host := cfg.Host
 	port := cfg.Port
@@ -31,11 +32,11 @@ func StartServer(cfg *config.Config, history *traffic.History) error {
 		if err != nil {
 			return err
 		}
-		go handleConnection(conn, transport, history)
+		go handleConnection(conn, transport, history, authority)
 	}
 }
 
-func handleConnection(conn net.Conn, transport *http.Transport, history *traffic.History) {
+func handleConnection(conn net.Conn, transport *http.Transport, history *traffic.History, authority *cert.Authority) {
 	defer conn.Close()
 	reader := bufio.NewReader(conn)
 	for {
@@ -47,7 +48,7 @@ func handleConnection(conn net.Conn, transport *http.Transport, history *traffic
 			return
 		}
 		if req.Method == http.MethodConnect {
-			if err := handleConnect(conn, reader, req); err != nil {
+			if err := handleConnect(conn, reader, req, authority); err != nil {
 				log.Printf("CONNECT tunnel failed: %v", err)
 			}
 			return

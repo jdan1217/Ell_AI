@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/jdan1217/Ell_AI/internal/api"
+	"github.com/jdan1217/Ell_AI/internal/cert"
 	"github.com/jdan1217/Ell_AI/internal/config"
 	"github.com/jdan1217/Ell_AI/internal/traffic"
 
@@ -21,6 +22,13 @@ func main() {
 
 	history := &traffic.History{}
 	apiServer := api.NewServer(history)
+	authority, err := cert.LoadOrCreateAuthority(
+		"certs/ca.crt",
+		"certs/ca.key",
+	)
+	if err != nil {
+		log.Fatalf("Failed to initialize CA: %v", err)
+	}
 
 	go func() {
 		log.Println("Management API listening on 127.0.0.1:8081")
@@ -30,7 +38,7 @@ func main() {
 		}
 	}()
 
-	if err := proxy.StartServer(configs, history); err != nil {
+	if err := proxy.StartServer(configs, history, authority); err != nil {
 		log.Fatal(err)
 	}
 

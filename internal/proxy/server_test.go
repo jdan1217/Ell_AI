@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bufio"
+	"crypto/rand"
 	"fmt"
 	"io"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jdan1217/Ell_AI/internal/cert"
 	"github.com/jdan1217/Ell_AI/internal/traffic"
 )
 
@@ -112,15 +114,19 @@ func TestConnectionClose(t *testing.T) {
 	transport := newTransport()
 	history := &traffic.History{}
 	defer transport.CloseIdleConnections()
-
-	go handleConnection(proxyConn, transport, history)
+	authority := &cert.Authority{}
+	err := authority.GenerateRootCA(rand.Reader)
+	if err != nil {
+		t.Fatalf("Failed to generate test CA: %v", err)
+	}
+	go handleConnection(proxyConn, transport, history, authority)
 
 	request := fmt.Sprintf(
 		"GET %s/test HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n",
 		upstream.URL,
 		strings.TrimPrefix(upstream.URL, "http://"),
 	)
-	_, err := client.Write([]byte(request))
+	_, err = client.Write([]byte(request))
 	if err != nil {
 		t.Fatalf("Failed to send request: %v", err)
 	}
