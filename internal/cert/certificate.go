@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"os"
 	"time"
 )
 
@@ -66,4 +67,22 @@ func (a *Authority) GenerateHostCertificate(host string) (*tls.Certificate, erro
 		Leaf:        parsedCert,
 	}
 	return &finalcert, nil
+}
+
+func LoadOrCreateAuthority(certPath string, keyPath string) (*Authority, error) {
+	auth := Authority{}
+	err := auth.LoadFromDisk(certPath, keyPath)
+	if os.IsNotExist(err) {
+		err = auth.GenerateRootCA(rand.Reader)
+		if err != nil {
+			return nil, err
+		}
+		err = auth.SaveToDisk(certPath, keyPath)
+		if err != nil {
+			return nil, err
+		}
+	} else if err != nil {
+		return nil, err
+	}
+	return &auth, nil
 }
