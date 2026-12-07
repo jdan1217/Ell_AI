@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"crypto/tls"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 
@@ -29,8 +30,12 @@ func handleConnect(conn net.Conn, reader *bufio.Reader, req *http.Request, autho
 	if err != nil {
 		return err
 	}
+	host, _, err := net.SplitHostPort(dest)
+	if err != nil {
+		return err
+	}
 
-	clientTLS, err := handleClientTLS(buffCon, dest, authority)
+	clientTLS, err := handleClientTLS(buffCon, host, authority)
 	if err != nil {
 		return fmt.Errorf("client TLS handshake failed: %w", err)
 	}
@@ -40,7 +45,12 @@ func handleConnect(conn net.Conn, reader *bufio.Reader, req *http.Request, autho
 		return fmt.Errorf("upstream TLS failed: %w", err)
 	}
 	defer upstreamTLS.Close()
-
+	tlsReader := bufio.NewReader(clientTLS)
+	clientReq, err := http.ReadRequest(tlsReader)
+	if err != nil {
+		return fmt.Errorf("failed to read intercepted request: %w", err)
+	}
+	log.Printf("Intercepted request: %s %s", clientReq.Method, clientReq.URL)
 	return nil
 }
 
