@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -74,6 +75,10 @@ func LoadOrCreateAuthority(certPath string, keyPath string) (*Authority, error) 
 	err := auth.LoadFromDisk(certPath, keyPath)
 	if os.IsNotExist(err) {
 		err = auth.GenerateRootCA(rand.Reader)
+		if err != nil {
+			return nil, err
+		}
+		err := os.MkdirAll(filepath.Dir(certPath), 0700)
 		if err != nil {
 			return nil, err
 		}
