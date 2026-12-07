@@ -6,7 +6,7 @@ Inspired by tools like Burp Suite, Ell_AI aims to combine HTTP/HTTPS traffic ins
 
 The long-term goal is to build a modular security-testing platform that combines traditional application-security capabilities with modern AI models and agent-based workflows.
 
-**Project status:** Active development — HTTP proxy, traffic capture/history, management API, and initial HTTPS CONNECT tunneling.
+**Project status:** Active development — functional HTTP proxy, traffic capture/history, management API, local certificate authority, dynamic certificate generation, and initial HTTPS TLS interception.
 
 ---
 
@@ -14,7 +14,7 @@ The long-term goal is to build a modular security-testing platform that combines
 
 - **Traffic interception:** Capture, inspect, modify, and forward HTTP/HTTPS requests and responses.
 - **Request analysis:** Analyze HTTP methods, URLs, headers, parameters, cookies, and request bodies.
-- **HTTPS interception:** Add certificate-authority functionality to inspect encrypted HTTPS traffic.
+- **HTTPS interception:** Decrypt encrypted HTTPS traffic using a locally trusted certificate authority.
 - **Traffic management:** Maintain request history and support retrieving, filtering, deleting, and replaying traffic.
 - **AI integration:** Incorporate LLMs and AI agents for vulnerability identification, request analysis, and security testing.
 - **Automated security testing:** Develop workflows for identifying common web-application vulnerabilities.
@@ -34,49 +34,62 @@ The long-term goal is to build a modular security-testing platform that combines
 | Pagination | Limit and offset support | Implemented |
 | Traffic filtering | Filter by HTTP method and URL substring | Implemented |
 | Traffic deletion | Delete one entry or clear all history | Implemented |
-| HTTPS CONNECT | Establish a TCP tunnel and relay encrypted TLS bytes | Implemented in code; end-to-end verification pending |
-| TLS interception | Decrypt HTTPS using a local CA and generated certificates | Planned |
+| HTTPS CONNECT | Recognize CONNECT requests and establish TLS interception flow | Partially implemented |
+| Local certificate authority | Generate and persist an ECDSA root CA | Implemented |
+| Host certificates | Dynamically generate hostname/IP certificates signed by the local CA | Implemented |
+| Client-side TLS | Terminate browser TLS connections using generated certificates | Implemented and manually verified |
+| Upstream TLS | Establish a separate TLS connection to the destination | Implemented and manually verified |
+| HTTPS request parsing | Decrypt and parse browser HTTP requests | Implemented and manually verified |
+| HTTPS forwarding | Forward decrypted requests and return upstream responses | In progress |
+| HTTPS traffic capture | Integrate intercepted requests/responses into traffic history | Planned |
 | Request interception | Pause, modify, forward, or drop requests | Planned |
 | Repeater / Intruder | Request replay and automated parameter testing | Planned |
 | AI analysis | AI-assisted vulnerability discovery and analysis | Planned |
 | Frontend | Web-based traffic inspection dashboard | Planned |
 
-**HTTPS distinction:** The current CONNECT implementation is an encrypted pass-through tunnel. It does not decrypt TLS or expose HTTPS requests and responses to traffic history.
+**HTTPS distinction:** Ell_AI has progressed beyond encrypted pass-through tunneling and now has an initial TLS interception implementation. It can establish both TLS connections and parse decrypted browser requests. However, the complete HTTP request/response exchange is not yet implemented. Consequently, intercepted HTTPS requests are not yet returned to the browser or recorded in traffic history.
 
 ## Architecture
 
-Ell_AI follows a modular-monolith architecture, separating proxy functionality, traffic management, configuration, and API functionality into individual packages.
+Ell_AI follows a modular-monolith architecture, separating proxy functionality, certificate management, traffic management, configuration, and API functionality into individual packages.
 
 ```text
 Ell_AI/
 ├── main.go
 ├── dial/
 │   └── main.go
+├── certs/                 # Locally generated; excluded from Git
+│   ├── ca.crt
+│   └── ca.key
 ├── internal/
 │   ├── api/
 │   │   ├── server.go
 │   │   └── server_test.go
+│   ├── cert/
+│   │   ├── authority.go
+│   │   ├── authority_test.go
+│   │   └── certificate.go
 │   ├── config/
 │   │   ├── config.go
 │   │   └── config_test.go
 │   ├── proxy/
 │   │   ├── server.go
 │   │   ├── request.go
-│   │   ├── request_test.go
-│   │   ├── server_test.go
-│   │   └── transport.go
+│   │   ├── tunnel.go
+│   │   ├── transport.go
+│   │   └── *_test.go
 │   └── traffic/
 │       ├── entry.go
-│       ├── entry_test.go
 │       ├── history.go
-│       ├── history_test.go
 │       ├── request.go
-│       ├── request_test.go
 │       ├── response.go
-│       └── response_test.go
+│       └── *_test.go
+├── .gitignore
 ├── go.mod
 └── README.md
 ```
+
+*The tree illustrates the current package organization; test files and additional implementation files may vary as development continues.*
 
 ### Component Responsibilities
 
@@ -85,9 +98,18 @@ Ell_AI/
 - Parses HTTP/1.x requests.
 - Forwards HTTP requests using Go's `http.Transport`.
 - Handles concurrent client connections and persistent HTTP connections.
-- Handles HTTPS `CONNECT` requests by opening an upstream TCP connection and relaying bytes bidirectionally.
-- Preserves bytes buffered while parsing the CONNECT request when switching to tunnel mode.
-- Integrates HTTP traffic capture into the request lifecycle.
+- Recognizes HTTPS CONNECT requests.
+- Establishes a TLS connection with the browser using a dynamically generated host certificate.
+- Establishes a separate upstream TLS connection to the destination.
+- Parses decrypted HTTP requests received from the browser.
+- Preserves bytes buffered while parsing the CONNECT request when transitioning to TLS.
+
+**Certificate Management (`internal/cert`)**
+- Generates an ECDSA P-256 root certificate authority.
+- Persists the CA certificate and private key locally.
+- Loads an existing CA or creates one during application startup.
+- Generates hostname and IP certificates signed by the local CA.
+- Supports certificate verification through standard Go X.509 functionality.
 
 **Traffic (`internal/traffic`)**
 - Defines structured request, response, and traffic-entry models.
@@ -116,8 +138,11 @@ Ell_AI/
   - `net/http`
   - `bufio`
   - `io`
-  - `crypto/tls` (planned for TLS interception)
-  - `crypto/x509` (planned for certificate authority functionality)
+  - `crypto/tls`
+  - `crypto/x509`
+  - `crypto/ecdsa`
+  - `crypto/elliptic`
+  - `encoding/pem`
   - `sync`
   - `encoding/json`
 
@@ -175,8 +200,17 @@ By default, Ell_AI starts two local services:
 
 | Service | Address | Purpose |
 |---|---|---|
-| Proxy | `127.0.0.1:8080` | Accepts and forwards HTTP traffic and HTTPS CONNECT tunnels |
+| Proxy | `127.0.0.1:8080` | Accepts and forwards HTTP traffic and HTTPS CONNECT requests |
 | Management API | `127.0.0.1:8081` | Provides access to captured HTTP traffic |
+
+On first startup, Ell_AI generates a local root CA and stores it under `certs/`:
+
+- `certs/ca.crt` — Root CA certificate.
+- `certs/ca.key` — Root CA private key.
+
+The CA is reused across subsequent application startups.
+
+**Important:** The `certs/` directory is excluded from Git. Never commit or publish the CA private key. Back it up securely if you need to preserve the trust relationship across installations.
 
 Default proxy configuration:
 
@@ -197,15 +231,29 @@ Example using curl on Windows for HTTP:
 curl.exe --proxy http://127.0.0.1:8080 http://example.com/
 ```
 
-For HTTPS, curl uses the HTTP `CONNECT` method to establish a tunnel:
+For HTTPS, curl uses the HTTP `CONNECT` method:
 
 ```powershell
 curl.exe -v --proxy http://127.0.0.1:8080 https://example.com/
 ```
 
-The proxy should respond with `200 Connection Established`, then relay encrypted TLS bytes between the client and the upstream server. The HTTPS payload remains encrypted; TLS interception and HTTPS traffic capture are not implemented yet.
+### HTTPS Certificate Trust
 
-HTTP requests handled by the forwarding path are automatically added to the in-memory traffic history.
+To test TLS interception, the Ell_AI root CA must be trusted by the browser or client.
+
+The generated root certificate is located at:
+
+```text
+certs/ca.crt
+```
+
+Import this certificate into the appropriate trusted root certificate store for the client being used. Firefox may use its own certificate store, depending on its configuration.
+
+Only trust the Ell_AI CA on systems you control and use for authorized testing.
+
+**Current limitation:** Although Ell_AI can establish both TLS connections and parse decrypted HTTP requests, it does not yet forward the complete HTTP exchange. HTTPS browsing through the interception path is therefore not fully functional.
+
+HTTP requests handled by the existing forwarding path are automatically added to in-memory traffic history.
 
 ---
 
@@ -318,7 +366,7 @@ Each captured transaction contains:
 
 Request and response bodies are represented as Base64-encoded values in JSON because the underlying Go fields use `[]byte`.
 
-Traffic history currently resides in memory and is lost when the application stops. HTTPS traffic passing through the CONNECT tunnel is encrypted and is not currently stored as individual HTTP transactions.
+Traffic history currently resides in memory and is lost when the application stops. At present, the existing HTTP forwarding path is integrated with traffic history; intercepted HTTPS requests are not yet recorded as individual transactions.
 
 ---
 
@@ -349,6 +397,7 @@ go test ./internal/proxy/... -v
 go test ./internal/traffic/... -v
 go test ./internal/api/... -v
 go test ./internal/config/... -v
+go test ./internal/cert/... -v
 ```
 
 Testing currently covers:
@@ -360,8 +409,13 @@ Testing currently covers:
 - Thread-safe traffic-history operations.
 - Traffic pagination and filtering.
 - Management API endpoints, deletion, and history clearing.
+- Certificate authority generation and persistence.
+- Dynamic hostname and IP certificate generation.
+- Certificate chain verification.
 
-The CONNECT tunnel implementation should also be verified manually with an HTTPS client using the curl command shown above.
+Manual testing has verified HTTP forwarding and the initial HTTPS interception flow, including client-side TLS, upstream TLS, and decrypted request parsing.
+
+The complete HTTPS request/response lifecycle still needs implementation and end-to-end verification.
 
 ---
 
@@ -395,17 +449,17 @@ Development is being approached incrementally, prioritizing a reliable proxy eng
 - [x] Generate cryptographically random traffic IDs.
 - [x] Capture timestamps and processing durations.
 - [x] Capture request methods, URLs, headers, bodies, and protocols.
-- [x] Capture response status codes, headers, bodies, and protocols.
 - [x] Deep-copy HTTP header values.
 - [x] Restore request and response bodies after reading.
 - [x] Implement traffic-entry unit tests.
-- [x] Integrate traffic capture into the proxy lifecycle.
+- [x] Integrate traffic capture into the HTTP proxy lifecycle.
 - [x] Implement thread-safe in-memory traffic history.
 - [x] Implement traffic retrieval by ID.
 - [x] Implement paginated traffic retrieval.
 - [x] Implement filtering by HTTP method and URL.
 - [x] Implement deletion by ID and clearing all history.
 - [x] Test history operations and concurrent access.
+- [ ] Integrate decrypted HTTPS traffic into traffic history.
 
 ### 4. Management API
 - [x] Implement separate management API server.
@@ -420,17 +474,25 @@ Development is being approached incrementally, prioritizing a reliable proxy eng
 - [x] Add API endpoint and pagination tests.
 - [ ] Expand filtering to status code, host, and other attributes.
 
-### 5. HTTPS Support
+### 5. HTTPS Support and TLS Interception
 - [x] Recognize HTTP `CONNECT` requests.
 - [x] Establish an upstream TCP connection for CONNECT requests.
 - [x] Return `200 Connection Established` to the client.
-- [x] Relay encrypted bytes bidirectionally.
-- [x] Use half-close behavior when either direction finishes.
+- [x] Implement bidirectional encrypted byte relay in the initial tunnel implementation.
 - [x] Preserve buffered client data when transitioning from HTTP parsing to tunneling.
-- [ ] Verify CONNECT tunneling end-to-end with HTTPS clients.
-- [ ] Implement a local certificate authority.
-- [ ] Generate and manage certificates for HTTPS interception.
-- [ ] Implement TLS interception and upstream TLS connections.
+- [x] Generate a local ECDSA root certificate authority.
+- [x] Persist and reload the CA certificate and private key.
+- [x] Generate dynamic hostname and IP certificates.
+- [x] Sign generated host certificates using the local CA.
+- [x] Establish client-side TLS connections.
+- [x] Establish separate upstream TLS connections.
+- [x] Parse decrypted HTTP requests from the browser.
+- [ ] Forward decrypted HTTP requests to the upstream server.
+- [ ] Read upstream HTTP responses.
+- [ ] Return upstream responses to the browser.
+- [ ] Support multiple HTTP requests over an intercepted TLS connection.
+- [ ] Integrate HTTPS request/response capture into traffic history.
+- [ ] Verify complete HTTPS browsing end-to-end.
 
 ### 6. Traffic Interception and Security Testing
 - [ ] Build request/response interception engine.
@@ -459,13 +521,16 @@ Development is being approached incrementally, prioritizing a reliable proxy eng
 
 ## Current Status and Limitations
 
-Ell_AI currently has a functional HTTP forwarding proxy with automatic traffic capture, a separate management API, and an initial implementation of HTTPS CONNECT tunneling.
+Ell_AI currently has a functional HTTP forwarding proxy with automatic traffic capture, a separate management API, and an initial HTTPS TLS interception implementation.
 
-The HTTP proxy and management API have been exercised during development, and package tests have been run with Go's race detector. The CONNECT tunnel code has been written, but still needs end-to-end verification with an HTTPS client.
+The certificate package supports local CA generation, persistence, and dynamic host certificate generation. The proxy can terminate browser-side TLS, establish upstream TLS, and successfully parse decrypted browser HTTP requests.
+
+The HTTP proxy and management API have been exercised during development, and package tests have been run with Go's race detector.
 
 Current limitations:
-- HTTPS currently operates as an encrypted TCP tunnel; TLS is not decrypted or inspected.
-- CONNECT tunneling still needs end-to-end verification.
+- The HTTPS interception path does not yet forward decrypted requests to the destination and return responses to the browser.
+- HTTPS interception currently reads and logs requests but does not integrate them into traffic history.
+- Multiple requests over an intercepted TLS connection are not yet supported.
 - Requests cannot yet be paused, modified, or dropped.
 - Traffic history is stored in memory and is not persistent.
 - Filtering is currently limited to HTTP method and URL.
@@ -474,7 +539,15 @@ Current limitations:
 
 ### Next Development Milestone
 
-Verify HTTPS CONNECT tunneling end-to-end with curl. Once the tunnel is reliable, begin implementing local certificate-authority functionality as the foundation for TLS interception.
+Complete the HTTPS request/response lifecycle:
+
+1. Forward decrypted browser requests through the upstream TLS connection.
+2. Read responses from the upstream server.
+3. Return responses to the browser.
+4. Support persistent HTTPS connections and multiple requests.
+5. Integrate HTTPS traffic capture into the existing traffic history.
+
+Once HTTPS forwarding is functional, integrate the interception flow with the existing traffic-management and API layers.
 
 ---
 
@@ -495,6 +568,8 @@ The project is intended to serve as both a functional security-engineering tool 
 ## Security and Responsible Use
 
 Ell_AI is intended for authorized security assessments, application testing, and educational research.
+
+The local CA private key must be protected and must never be committed to source control. Generated certificates and private keys are excluded from the Git repository.
 
 Future testing functionality will incorporate scope restrictions, authorization controls, and configurable egress policies to help prevent testing outside approved environments.
 
