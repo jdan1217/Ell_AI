@@ -39,6 +39,7 @@ func handleConnect(conn net.Conn, reader *bufio.Reader, req *http.Request, autho
 	if err != nil {
 		return fmt.Errorf("client TLS handshake failed: %w", err)
 	}
+	log.Println("Client TLS handshake successful")
 	defer clientTLS.Close()
 	upstreamTLS, err := handleUpstreamTLS(dest)
 	if err != nil {
@@ -46,11 +47,31 @@ func handleConnect(conn net.Conn, reader *bufio.Reader, req *http.Request, autho
 	}
 	defer upstreamTLS.Close()
 	tlsReader := bufio.NewReader(clientTLS)
+	log.Println("Waiting for intercepted HTTP request")
 	clientReq, err := http.ReadRequest(tlsReader)
 	if err != nil {
 		return fmt.Errorf("failed to read intercepted request: %w", err)
 	}
 	log.Printf("Intercepted request: %s %s", clientReq.Method, clientReq.URL)
+	err = clientReq.Write(upstreamTLS)
+	if err != nil {
+		return fmt.Errorf("failed to forward intercepted request: %w", err)
+	}
+	upstreamReader := bufio.NewReader(upstreamTLS)
+	resp, err := http.ReadResponse(upstreamReader, clientReq)
+	if err != nil {
+		return fmt.Errorf("failed to read upstream response: %w", err)
+	}
+	defer resp.Body.Close()
+	upstreamWriter := bufio.NewWriter(clientTLS)
+	err = resp.Write(upstreamWriter)
+	if err != nil {
+		return fmt.Errorf("failed to write upstream: %w", err)
+	}
+	err = upstreamWriter.Flush()
+	if err != nil {
+		return fmt.Errorf("failed to flush response to client: %w", err)
+	}
 	return nil
 }
 
