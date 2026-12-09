@@ -7,8 +7,10 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"time"
 
 	"github.com/jdan1217/Ell_AI/internal/cert"
+	"github.com/jdan1217/Ell_AI/internal/traffic"
 )
 
 type bufferedConn struct {
@@ -20,7 +22,7 @@ func (c *bufferedConn) Read(p []byte) (int, error) {
 	return c.reader.Read(p)
 }
 
-func handleConnect(conn net.Conn, reader *bufio.Reader, req *http.Request, authority *cert.Authority) error {
+func handleConnect(conn net.Conn, reader *bufio.Reader, req *http.Request, authority *cert.Authority, history *traffic.History) error {
 	dest := req.Host
 	buffCon := &bufferedConn{
 		Conn:   conn,
@@ -53,15 +55,29 @@ func handleConnect(conn net.Conn, reader *bufio.Reader, req *http.Request, autho
 		return fmt.Errorf("failed to read intercepted request: %w", err)
 	}
 	log.Printf("Intercepted request: %s %s", clientReq.Method, clientReq.URL)
+	clientReq.RequestURI = ""
+
+	requestData, err := traffic.NewRequestData(clientReq)
+	if err != nil {
+		return fmt.Errorf("failed to capture intercepted request: %w", err)
+	}
+	start := time.Now()
 	err = clientReq.Write(upstreamTLS)
 	if err != nil {
 		return fmt.Errorf("failed to forward intercepted request: %w", err)
 	}
 	upstreamReader := bufio.NewReader(upstreamTLS)
 	resp, err := http.ReadResponse(upstreamReader, clientReq)
+	duration := time.Since(start)
 	if err != nil {
 		return fmt.Errorf("failed to read upstream response: %w", err)
 	}
+	newEntry, err := traffic.NewTrafficEntry(requestData, resp, duration)
+	if err != nil {
+		return fmt.Errorf("failed to create new traffic entry: %w", err)
+	}
+	history.Add(newEntry)
+	log.Printf("Captured HTTPS traffic entry: %s (%s)", newEntry.ID, newEntry.Duration)
 	defer resp.Body.Close()
 	upstreamWriter := bufio.NewWriter(clientTLS)
 	err = resp.Write(upstreamWriter)

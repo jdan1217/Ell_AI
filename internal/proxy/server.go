@@ -48,7 +48,7 @@ func handleConnection(conn net.Conn, transport *http.Transport, history *traffic
 			return
 		}
 		if req.Method == http.MethodConnect {
-			if err := handleConnect(conn, reader, req, authority); err != nil {
+			if err := handleConnect(conn, reader, req, authority, history); err != nil {
 				log.Printf("CONNECT tunnel failed: %v", err)
 			}
 			return
