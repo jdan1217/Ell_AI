@@ -3,7 +3,9 @@ package proxy
 import (
 	"bufio"
 	"crypto/tls"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -50,43 +52,55 @@ func handleConnect(conn net.Conn, reader *bufio.Reader, req *http.Request, autho
 	defer upstreamTLS.Close()
 	tlsReader := bufio.NewReader(clientTLS)
 	log.Println("Waiting for intercepted HTTP request")
-	clientReq, err := http.ReadRequest(tlsReader)
-	if err != nil {
-		return fmt.Errorf("failed to read intercepted request: %w", err)
-	}
-	log.Printf("Intercepted request: %s %s", clientReq.Method, clientReq.URL)
-	clientReq.RequestURI = ""
-
-	requestData, err := traffic.NewRequestData(clientReq)
-	if err != nil {
-		return fmt.Errorf("failed to capture intercepted request: %w", err)
-	}
-	start := time.Now()
-	err = clientReq.Write(upstreamTLS)
-	if err != nil {
-		return fmt.Errorf("failed to forward intercepted request: %w", err)
-	}
 	upstreamReader := bufio.NewReader(upstreamTLS)
-	resp, err := http.ReadResponse(upstreamReader, clientReq)
-	duration := time.Since(start)
-	if err != nil {
-		return fmt.Errorf("failed to read upstream response: %w", err)
-	}
-	newEntry, err := traffic.NewTrafficEntry(requestData, resp, duration)
-	if err != nil {
-		return fmt.Errorf("failed to create new traffic entry: %w", err)
-	}
-	history.Add(newEntry)
-	log.Printf("Captured HTTPS traffic entry: %s (%s)", newEntry.ID, newEntry.Duration)
-	defer resp.Body.Close()
 	upstreamWriter := bufio.NewWriter(clientTLS)
-	err = resp.Write(upstreamWriter)
-	if err != nil {
-		return fmt.Errorf("failed to write upstream: %w", err)
-	}
-	err = upstreamWriter.Flush()
-	if err != nil {
-		return fmt.Errorf("failed to flush response to client: %w", err)
+	for {
+		clientReq, err := http.ReadRequest(tlsReader)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return fmt.Errorf("failed to read intercepted request: %w", err)
+		}
+		log.Printf("Intercepted request: %s %s", clientReq.Method, clientReq.URL)
+		clientReq.RequestURI = ""
+
+		requestData, err := traffic.NewRequestData(clientReq)
+		if err != nil {
+			return fmt.Errorf("failed to capture intercepted request: %w", err)
+		}
+		start := time.Now()
+		err = clientReq.Write(upstreamTLS)
+		if err != nil {
+			return fmt.Errorf("failed to forward intercepted request: %w", err)
+		}
+
+		resp, err := http.ReadResponse(upstreamReader, clientReq)
+		duration := time.Since(start)
+		if err != nil {
+			return fmt.Errorf("failed to read upstream response: %w", err)
+		}
+		newEntry, err := traffic.NewTrafficEntry(requestData, resp, duration)
+		if err != nil {
+			return fmt.Errorf("failed to create new traffic entry: %w", err)
+		}
+		history.Add(newEntry)
+		log.Printf("Captured HTTPS traffic entry: %s (%s)", newEntry.ID, newEntry.Duration)
+
+		err = resp.Write(upstreamWriter)
+		if err != nil {
+			return fmt.Errorf("failed to write upstream: %w", err)
+		}
+		err = upstreamWriter.Flush()
+		if err != nil {
+			return fmt.Errorf("failed to flush response to client: %w", err)
+		}
+		if err := resp.Body.Close(); err != nil {
+			return fmt.Errorf("failed to close upstream response body: %w", err)
+		}
+		if clientReq.Close || resp.Close {
+			return nil
+		}
 	}
 	return nil
 }
