@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sync"
 )
 
 type InterceptAction string
@@ -20,10 +21,11 @@ type Interceptor struct {
 	req          *http.Request
 	action       InterceptAction
 	decisionChan chan InterceptAction
+	decisionOnce sync.Once
 }
 
 func NewInterceptor(req *http.Request) *Interceptor {
-	newDecisionChan := make(chan InterceptAction)
+	newDecisionChan := make(chan InterceptAction, 1)
 	return &Interceptor{
 		req:          req,
 		action:       ActionPause,
@@ -69,9 +71,17 @@ func (i *Interceptor) ModifyBody(body []byte) {
 }
 
 func (i *Interceptor) SetDecision(action InterceptAction) error {
-	if action != ActionDrop && action != ActionForward && action != ActionPause {
+	if action != ActionDrop && action != ActionForward {
 		return errors.New("Invalid decision Option")
 	}
-	i.decisionChan <- action
+	submitted := false
+	i.decisionOnce.Do(func() {
+		i.decisionChan <- action
+		submitted = true
+	})
+	if !submitted {
+		return errors.New("Decision already submitted")
+	}
+
 	return nil
 }
