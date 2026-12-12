@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -16,27 +17,32 @@ const (
 )
 
 type Interceptor struct {
-	req    *http.Request
-	action InterceptAction
+	req          *http.Request
+	action       InterceptAction
+	decisionChan chan InterceptAction
 }
 
 func NewInterceptor(req *http.Request) *Interceptor {
+	newDecisionChan := make(chan InterceptAction)
 	return &Interceptor{
-		req:    req,
-		action: ActionPause,
+		req:          req,
+		action:       ActionPause,
+		decisionChan: newDecisionChan,
 	}
 }
 
-func (i *Interceptor) Drop() {
-	i.action = ActionDrop
+func (i *Interceptor) Drop() error {
+	return i.SetDecision(ActionDrop)
 }
 
-func (i *Interceptor) Forward() {
-	i.action = ActionForward
+func (i *Interceptor) Forward() error {
+	return i.SetDecision(ActionForward)
 }
 
-func (i *Interceptor) Pause() {
-	i.action = ActionPause
+func (i *Interceptor) Pause() InterceptAction {
+	decision := <-i.decisionChan
+	i.action = decision
+	return decision
 }
 
 func (i *Interceptor) ModifyHeader(name string, value string) {
@@ -60,4 +66,12 @@ func (i *Interceptor) ModifyBody(body []byte) {
 	newBody := io.NopCloser(bytes.NewReader(body))
 	i.req.Body = newBody
 	i.req.ContentLength = int64(len(body))
+}
+
+func (i *Interceptor) SetDecision(action InterceptAction) error {
+	if action != ActionDrop && action != ActionForward && action != ActionPause {
+		return errors.New("Invalid decision Option")
+	}
+	i.decisionChan <- action
+	return nil
 }
